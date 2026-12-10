@@ -1,0 +1,18 @@
+# Secrets - never commit
+.env
+.streamlit/secrets.toml
+
+# Private corpus (PDFs stay on your computer; the data lives in Pinecone)
+corpus/
+
+# Old local Qdrant data, if any
+qdrant_data/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Mac
+.DS_Store
