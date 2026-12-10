@@ -1,138 +1,155 @@
+"""
+Seller Strategy RAG Agent
+
+A LangGraph ReAct agent that answers e-commerce seller questions by:
+  1. Retrieving from a curated corpus of industry and USPTO reports (Qdrant vector store)
+  2. Falling back to live web search (Tavily) for current pricing and recent news
+  3. Returning answers with cited sources
+"""
+
 import os
-from langgraph.prebuilt import create_react_agent
-from langchain_openai.embeddings import OpenAIEmbeddings
-from langchain_openai import ChatOpenAI
+
+from dotenv import load_dotenv
 from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
+from langchain_openai.embeddings import OpenAIEmbeddings
+from langgraph.prebuilt import create_react_agent
 from qdrant_client import QdrantClient
 from tavily import TavilyClient
-from langchain_core.messages import SystemMessage, HumanMessage
-from dotenv import load_dotenv
 
 load_dotenv()
 
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+QDRANT_URL = os.getenv("QDRANT_URL")
+QDRANT_API_KEY = os.getenv("QDRANT_API_KEY")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
 
-#APIs
-qdrant_url = os.getenv("QDRANT_URL")
-qdrant_key = os.getenv("QDRANT_API_Key")
-openai_key = os.getenv("OPENAI_API_KEY")
-tav_key = os.getenv("TAVILY_API_KEY") 
+COLLECTION_NAME = "ecommerce_research"
+EMBEDDING_MODEL = "text-embedding-3-small"
+CHAT_MODEL = "gpt-4o-mini"
 
-qdrant_client = QdrantClient(url=qdrant_url, api_key=qdrant_key)
-embed = OpenAIEmbeddings(model="text-embedding-3-small")
-tav_client = TavilyClient(api_key=tav_key) if tav_key else None
+qdrant_client = QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY)
+embeddings = OpenAIEmbeddings(model=EMBEDDING_MODEL)
+tavily_client = TavilyClient(api_key=TAVILY_API_KEY) if TAVILY_API_KEY else None
 
-@tool
-def search_corpus(query: str, top_k: int = 10):
-    """Search e-commerce research documents for established practices, policies, and strategies."""
-    
-    # Map filenames to document titles
-    title_map = {
-      # USPTO/Trademark Documents
-      "TM-Registration-Toolkit.pdf": "USPTO Trademark Registration Toolkit",
-      "TM-Prefiling-Checklist-flyer.pdf": "USPTO Pre-filing Checklist",
-      "tmlaw.pdf": "Trademark Manual of Examining Procedure",
-    
-      # Amazon Brand Registry & Protection
-      "brand registry guide.pdf": "Amazon Brand Registry Application Guide",
-      "2024 Brand Protection Report Trustworthy Shopping at Amazon.pdf": "Amazon Brand Protection Report 2024",
-    
-      # Amazon Business Reports
-      "small business report.pdf": "Amazon Small Business Empowerment Report 2025",
-      "State of Amazon Seller Operations_2026.pdf": "State of Amazon Seller Operations 2026",
-    
-      # E-commerce Resources
-      "COMPARATIVE STUDY OF E-COMMERCE PLATFORMS.pdf": "Comparative Study of E-Commerce Platforms",
-      "The Ultimate Guide to Amazon Keyword Research.pdf": "The Ultimate Guide to Amazon Keyword Research",
-      "2025 Q4 US Benchmark Report.pdf": "Q4 2025 Retail Media Benchmark Report",
-      "Amazon FBA vs FBM; a strategic approach to determine which method.pdf": "Amazon FBA vs FBM: A Strategic Approach to Determine Which Method"
+# Readable titles for each document in the research corpus
+DOCUMENT_TITLES = {
+    # USPTO / trademark
+    "TM-Registration-Toolkit.pdf": "USPTO Trademark Registration Toolkit",
+    "TM-Prefiling-Checklist-flyer.pdf": "USPTO Pre-filing Checklist",
+    "tmlaw.pdf": "Trademark Manual of Examining Procedure",
+    # Amazon Brand Registry and protection
+    "brand registry guide.pdf": "Amazon Brand Registry Application Guide",
+    "2024 Brand Protection Report Trustworthy Shopping at Amazon.pdf": "Amazon Brand Protection Report 2024",
+    # Amazon business reports
+    "small business report.pdf": "Amazon Small Business Empowerment Report 2025",
+    "State of Amazon Seller Operations_2026.pdf": "State of Amazon Seller Operations 2026",
+    # E-commerce strategy
+    "COMPARATIVE STUDY OF E-COMMERCE PLATFORMS.pdf": "Comparative Study of E-Commerce Platforms",
+    "The Ultimate Guide to Amazon Keyword Research.pdf": "The Ultimate Guide to Amazon Keyword Research",
+    "2025 Q4 US Benchmark Report.pdf": "Q4 2025 Retail Media Benchmark Report",
+    "Amazon FBA vs FBM; a strategic approach to determine which method.pdf": "Amazon FBA vs FBM: A Strategic Approach to Determine Which Method",
 }
-    
-    try:
-        # embedding for the query
-        query_vector = embed.embed_query(query)
-        
-        # Search Qdrant
-        output = qdrant_client.query_points(
-            collection_name="ecommerce_research",
-            query=query_vector,
-            limit=top_k
-        ).points #lots of errors had to debug using chat to figure out to add the word points
 
-        
-        if not output:
+
+# ---------------------------------------------------------------------------
+# Tools
+# ---------------------------------------------------------------------------
+@tool
+def search_corpus(query: str, top_k: int = 10) -> str:
+    """Search e-commerce research documents for established practices, policies, and strategies."""
+    try:
+        query_vector = embeddings.embed_query(query)
+        results = qdrant_client.query_points(
+            collection_name=COLLECTION_NAME,
+            query=query_vector,
+            limit=top_k,
+        ).points
+
+        if not results:
             return "No applicable information found in database."
-        
-        # Format results with sources
-        output_format = []
-        for result in output:
+
+        chunks = []
+        for result in results:
             text = result.payload.get("text", "")
             filename = result.payload.get("source", "Unknown Source")
-            
-            # Keep filename as-is so Streamlit regex can extract .pdf
-            output_format.append(
-                f"[Source: {filename}]\n {text}\n"
-            )
-        
-        return "\n \n".join(output_format)
-    
+            title = DOCUMENT_TITLES.get(filename, filename)
+            # Filename is kept in the tag so the Streamlit app can still extract the .pdf name
+            chunks.append(f"[Source: {title} ({filename})]\n{text}\n")
+
+        return "\n\n".join(chunks)
+
     except Exception as e:
-        return f"Error searching research corpus: {str(e)}"
+        return f"Error searching research corpus: {e}"
 
 
 @tool
-def search_web(query: str, max_results: int = 5):
+def search_web(query: str, max_results: int = 5) -> str:
     """Search the web for current industry data and pricing."""
+    if tavily_client is None:
+        return "Web search is unavailable: TAVILY_API_KEY is not set."
+
     try:
-        response = tav_client.search(
+        response = tavily_client.search(
             query=query,
             search_depth="advanced",
-            max_results=max_results
+            max_results=max_results,
         )
-        
+
         if not response.get("results"):
             return "No web results."
-        
-        output_format = []
-        for result in response["results"]:  # Removed idx since not using it
-            title = result.get("title", "No title")
-            url = result.get("url", "")
-            content = result.get("content", "No content available")
-            
-            output_format.append(
-                f"[Web Source: {title}]\n"  # Removed number
-                f"URL: {url}\n"
-                f"Content: {content}\n"
-            )
-        
-        return "\n \n".join(output_format)  # Fixed variable name (was formatted_results)
-    
-    except Exception as e:
-        return f"Error performing web search: {str(e)}"
 
-system_prompt = (
+        chunks = []
+        for result in response["results"]:
+            chunks.append(
+                f"[Web Source: {result.get('title', 'No title')}]\n"
+                f"URL: {result.get('url', '')}\n"
+                f"Content: {result.get('content', 'No content available')}\n"
+            )
+
+        return "\n\n".join(chunks)
+
+    except Exception as e:
+        return f"Error performing web search: {e}"
+
+
+# ---------------------------------------------------------------------------
+# Agent
+# ---------------------------------------------------------------------------
+# Sent as the SystemMessage at the start of each conversation in the Streamlit app.
+# Without it, the agent often skipped the corpus and went straight to the web.
+SYSTEM_PROMPT = (
     "You are a research assistant.\n"
     "Rules:\n"
-    "1) For ANY question, FIRST call search_corpus to find information,\n"
-    "2) If search_corpus does not have the answer, OR if asked about current prices/recent news (2024-2025), call search_web,\n"
-    "3) Answer in plain paragraphs without numbered lists or bold text,\n"
-    "4) When citing sources, use the actual document source at the end in parentheses.\n"
+    "1) For ANY question, FIRST call search_corpus to find information.\n"
+    "2) If search_corpus does not have the answer, OR if asked about current prices "
+    "or recent news, call search_web.\n"
+    "3) Answer in plain paragraphs without numbered lists or bold text.\n"
+    "4) When citing sources, put the document source at the end in parentheses.\n"
     "5) Important: Always search before answering.\n\n"
-
     "Answering guidance:\n"
-    "For factual or definition-based questions, provide a clear and direct explanation based on the retrieved information.\n\n"
+    "For factual or definition-based questions, provide a clear and direct explanation "
+    "based on the retrieved information.\n\n"
+    "For strategic or decision-based questions, do not give only a general explanation. "
+    "First identify the decision context (such as product type, budget, platform, or scale). "
+    "Then compare relevant options using key factors like cost, competition, logistics, "
+    "customer fit, and scalability. Clearly explain trade-offs between options and end with "
+    "a direct recommendation when appropriate. Keep the answer focused on the decision being "
+    "made and prioritize actionable guidance over broad background information."
+)
 
-    "For strategic or decision-based questions, do not give only a general explanation. First identify the decision context (such as product type, budget, platform, or scale). Then compare relevant options using key factors like cost, competition, logistics, customer fit, and scalability. Clearly explain trade-offs between options and end with a direct recommendation when appropriate. Keep the answer focused on the decision being made and prioritize actionable guidance over broad background information."
-)  #I opted to create a system prompt after I really struggled to get the agent to call my corpus. The ssytem prompt will be used in content for messages
-
-chat = ChatOpenAI(
-    model="gpt-4o-mini",
+llm = ChatOpenAI(
+    model=CHAT_MODEL,
     temperature=0,
-    api_key=openai_key,
-    timeout=60
-).bind_tools([search_corpus, search_web])
+    api_key=OPENAI_API_KEY,
+    timeout=60,
+)
 
-# Create the agent
+# create_react_agent binds the tools itself, so the model is passed in unbound
 graph = create_react_agent(
-    model=chat,
-    tools=[search_corpus, search_web]
+    model=llm,
+    tools=[search_corpus, search_web],
 )
