@@ -1,9 +1,7 @@
 streamlit
-langchain
-langchain-openai
-langchain-core
 langgraph
+langchain-core
+langchain-openai
 qdrant-client
-tavily
+tavily-python
 python-dotenv
-openai
