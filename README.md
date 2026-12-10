@@ -2,8 +2,6 @@
 
 An AI research assistant for Amazon and e-commerce sellers. It answers strategy questions — FBA vs. FBM, trademark registration, Brand Registry, keyword research, platform choice — by retrieving from a curated corpus of 11 industry and USPTO reports, then falling back to live web search for current pricing and news. Every answer comes back with its sources.
 
-![App screenshot](screenshot.png)
-
 ## How it works
 
 ```
